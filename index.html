@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GPX Editor</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; height: 100vh; display: flex; flex-direction: column; }
+
+    #toolbar {
+      padding: 8px 16px;
+      background: #1e1e2e;
+      color: #cdd6f4;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    #toolbar h1 { font-size: 0.95rem; font-weight: 700; letter-spacing: 0.5px; margin-right: 4px; }
+    .sep { width: 1px; height: 20px; background: #45475a; }
+
+    button {
+      padding: 5px 12px;
+      border: none;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+    button:disabled { opacity: 0.35; cursor: default; }
+
+    #btn-load        { background: #89b4fa; color: #1e1e2e; }
+    #btn-export      { background: #a6e3a1; color: #1e1e2e; }
+    #btn-undo        { background: #cba6f7; color: #1e1e2e; }
+    #btn-delete      { background: #f38ba8; color: #1e1e2e; display: none; }
+    #btn-waypoints   { background: #313244; color: #a6adc8; border: 1.5px solid #45475a; }
+    #btn-waypoints.active { background: #fab387; color: #1e1e2e; border-color: #fab387; }
+    #btn-lang        { background: #313244; color: #a6adc8; border: 1.5px solid #45475a; min-width: 38px; }
+
+    .mode-group { display: flex; border-radius: 5px; overflow: hidden; border: 1.5px solid #45475a; }
+    .mode-group button { border-radius: 0; border: none; background: #313244; color: #cdd6f4; border-right: 1px solid #45475a; }
+    .mode-group button:last-child { border-right: none; }
+    .mode-group button.active { background: #f9e2af; color: #1e1e2e; }
+
+    #mode-hint { font-size: 0.78rem; padding: 4px 10px; border-radius: 5px; background: #313244; color: #bac2de; }
+    #status { margin-left: auto; font-size: 0.78rem; color: #a6adc8; white-space: nowrap; }
+
+    #map { flex: 1; }
+    #map.select-cursor,
+    #map.select-cursor .leaflet-interactive { cursor: crosshair !important; }
+
+    #file-input { display: none; }
+
+    .wpt-popup { font-size: 0.85rem; min-width: 140px; max-width: 220px; }
+    .wpt-popup strong { display: block; margin-bottom: 4px; }
+    .wpt-popup img { width: 100%; border-radius: 5px; margin-top: 4px; display: block; }
+    .wpt-popup .desc { color: #555; font-size: 0.78rem; margin-top: 2px; }
+  </style>
+</head>
+<body>
+  <div id="toolbar">
+    <h1>GPX Editor</h1>
+    <div class="sep"></div>
+    <button id="btn-load">Load GPX</button>
+    <button id="btn-export" disabled>Export GPX</button>
+    <div class="sep"></div>
+    <button id="btn-undo" disabled>Undo</button>
+    <button id="btn-delete">Delete</button>
+    <div class="sep"></div>
+    <div class="mode-group">
+      <button id="btn-pan" class="active">&#9632; Pan</button>
+      <button id="btn-select">&#9633; Select</button>
+    </div>
+    <div class="sep"></div>
+    <button id="btn-waypoints">Waypoints</button>
+    <button id="btn-lang">ES</button>
+    <span id="mode-hint"></span>
+    <span id="status"></span>
+  </div>
+
+  <div id="map"></div>
+  <input type="file" id="file-input" accept=".gpx">
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    // ── Translations ──────────────────────────────────────────────────────────
+    const T = {
+      en: {
+        load:            'Load GPX',
+        export:          'Export GPX',
+        undo:            'Undo',
+        delete:          'Delete',
+        deleteN:         n => `Delete (${n})`,
+        pan:             '■ Pan',
+        select:          '⬚ Select',
+        waypoints:       'Waypoints',
+        lang:            'ES',
+        hintPan:         'Click point to select · Drag to move · Click line to add · Right-click waypoint to delete',
+        hintSelect:      'Drag to box-select · Click point to toggle · Click map to deselect · Esc to clear',
+        noFile:          'No file loaded',
+        invalidGpx:      'Invalid GPX file.',
+        noTrackpoints:   'No trackpoints found in this GPX file.',
+        wptRename:       'Waypoint name:',
+        wptDelete:       name => `Delete waypoint "${name}"?`,
+        status:          (name, pts, wpts) => `${name} — ${pts} pts${wpts ? ` · ${wpts} wpt` : ''}`,
+      },
+      es: {
+        load:            'Abrir GPX',
+        export:          'Exportar GPX',
+        undo:            'Deshacer',
+        delete:          'Eliminar',
+        deleteN:         n => `Eliminar (${n})`,
+        pan:             '■ Mover',
+        select:          '⬚ Seleccionar',
+        waypoints:       'Waypoints',
+        lang:            'EN',
+        hintPan:         'Clic para seleccionar · Arrastrar para mover · Clic en línea para añadir · Clic derecho en waypoint para eliminar',
+        hintSelect:      'Arrastrar para seleccionar área · Clic en punto para alternar · Clic en mapa para deseleccionar · Esc para limpiar',
+        noFile:          'Sin archivo cargado',
+        invalidGpx:      'Archivo GPX no válido.',
+        noTrackpoints:   'No se encontraron puntos de ruta en el archivo.',
+        wptRename:       'Nombre del waypoint:',
+        wptDelete:       name => `¿Eliminar waypoint "${name}"?`,
+        status:          (name, pts, wpts) => `${name} — ${pts} pts${wpts ? ` · ${wpts} wpt` : ''}`,
+      }
+    };
+    let lang = navigator.language?.toLowerCase().startsWith('es') ? 'es' : 'en';
+    const t = () => T[lang];
+
+    // ── Map setup ─────────────────────────────────────────────────────────────
+    const mapEl = document.getElementById('map');
+    const map   = L.map('map', { zoomControl: true }).setView([40, 0], 3);
+
+    const tileLayers = {
+      'Street (OSM)': L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '© <a href="https://openstreetmap.org">OpenStreetMap</a> contributors',
+        maxZoom: 19
+      }),
+      'Satellite': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+        attribution: '© Esri, Maxar, Earthstar Geographics',
+        maxZoom: 19
+      }),
+      'Satellite + Labels': L.layerGroup([
+        L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19 }),
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          opacity: 0.4,
+          attribution: '© Esri · © OpenStreetMap contributors',
+          maxZoom: 19
+        })
+      ])
+    };
+
+    tileLayers['Street (OSM)'].addTo(map);
+    L.control.layers(tileLayers, {}, { position: 'topright' }).addTo(map);
+
+    // ── State ─────────────────────────────────────────────────────────────────
+    let points          = [];
+    let waypoints       = [];
+    let history         = [];
+    let selectedSet     = new Set();
+    let mode            = 'pan';
+    let showWaypoints   = false;
+    let polyline        = null;
+    let markers         = [];
+    let waypointMarkers = [];
+    let gpxDoc          = null;
+    let gpxNs           = '';
+    let gpxMeta         = { name: 'track' };
+    let justDragged     = false;
+    let selStart        = null;
+    let selRect         = null;
+
+    // ── DOM refs ──────────────────────────────────────────────────────────────
+    const fileInput    = document.getElementById('file-input');
+    const btnLoad      = document.getElementById('btn-load');
+    const btnExport    = document.getElementById('btn-export');
+    const btnDelete    = document.getElementById('btn-delete');
+    const btnUndo      = document.getElementById('btn-undo');
+    const btnPan       = document.getElementById('btn-pan');
+    const btnSelect    = document.getElementById('btn-select');
+    const btnWaypoints = document.getElementById('btn-waypoints');
+    const btnLang      = document.getElementById('btn-lang');
+    const elHint       = document.getElementById('mode-hint');
+    const elStatus     = document.getElementById('status');
+
+    btnLoad.onclick      = () => fileInput.click();
+    btnExport.onclick    = exportGPX;
+    btnDelete.onclick    = deleteSelected;
+    btnUndo.onclick      = undo;
+    btnPan.onclick       = () => setMode('pan');
+    btnSelect.onclick    = () => setMode('select');
+    btnWaypoints.onclick = toggleWaypoints;
+    btnLang.onclick      = toggleLang;
+
+    fileInput.onchange = e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = ev => loadGPX(ev.target.result, file.name);
+      reader.readAsText(file);
+      fileInput.value = '';
+    };
+
+    // ── Language toggle ───────────────────────────────────────────────────────
+    function toggleLang() {
+      lang = lang === 'en' ? 'es' : 'en';
+      applyLang();
+    }
+
+    function applyLang() {
+      const tr = t();
+      btnLoad.textContent      = tr.load;
+      btnExport.textContent    = tr.export;
+      btnUndo.textContent      = tr.undo;
+      btnPan.textContent       = tr.pan;
+      btnSelect.textContent    = tr.select;
+      btnWaypoints.textContent = tr.waypoints;
+      btnLang.textContent      = tr.lang;
+      elHint.textContent       = mode === 'select' ? tr.hintSelect : tr.hintPan;
+      if (!gpxDoc) elStatus.textContent = tr.noFile;
+      // delete button count is set in render()
+      if (selectedSet.size > 1)       btnDelete.textContent = tr.deleteN(selectedSet.size);
+      else if (selectedSet.size === 1) btnDelete.textContent = tr.delete;
+      updateStatus();
+    }
+
+    // initial labels
+    applyLang();
+
+    // ── GPX loading ───────────────────────────────────────────────────────────
+    function loadGPX(text, filename) {
+      const doc = new DOMParser().parseFromString(text, 'application/xml');
+      if (doc.querySelector('parsererror')) { alert(t().invalidGpx); return; }
+
+      gpxDoc = doc;
+      gpxNs  = doc.documentElement.namespaceURI || '';
+
+      gpxMeta.name = doc.querySelector('trk > name')?.textContent?.trim()
+                  || filename.replace(/\.gpx$/i, '');
+
+      const trkpts = doc.querySelectorAll('trkpt');
+      if (trkpts.length === 0) { alert(t().noTrackpoints); return; }
+
+      points = Array.from(trkpts).map(pt => ({
+        lat:  parseFloat(pt.getAttribute('lat')),
+        lon:  parseFloat(pt.getAttribute('lon')),
+        ele:  pt.querySelector('ele')?.textContent  ?? null,
+        time: pt.querySelector('time')?.textContent ?? null
+      }));
+
+      waypoints = Array.from(doc.querySelectorAll('wpt')).map(wpt => ({
+        lat:      parseFloat(wpt.getAttribute('lat')),
+        lon:      parseFloat(wpt.getAttribute('lon')),
+        name:     wpt.querySelector('name')?.textContent?.trim() || '',
+        desc:     wpt.querySelector('desc')?.textContent?.trim() || '',
+        photoUrl: extractPhotoUrl(wpt),
+        el:       wpt
+      }));
+
+      history     = [];
+      selectedSet = new Set();
+      render();
+      renderWaypoints();
+      map.fitBounds(L.latLngBounds(points.map(p => [p.lat, p.lon])));
+      updateStatus();
+      btnExport.disabled    = false;
+      btnWaypoints.disabled = waypoints.length === 0;
+      if (waypoints.length === 0) { btnWaypoints.classList.remove('active'); showWaypoints = false; }
+    }
+
+    function extractPhotoUrl(wptEl) {
+      const link = wptEl.querySelector('link');
+      if (link) {
+        const type = link.querySelector('type')?.textContent || '';
+        if (!type || type.startsWith('image/')) return link.getAttribute('href');
+      }
+      const desc = wptEl.querySelector('desc')?.textContent || '';
+      const m = desc.match(/<img[^>]+src=["']([^"']+)["']/i);
+      return m ? m[1] : null;
+    }
+
+    // ── Track rendering ───────────────────────────────────────────────────────
+    function render() {
+      markers.forEach(m => map.removeLayer(m));
+      if (polyline) map.removeLayer(polyline);
+      markers = [];
+
+      if (points.length === 0) return;
+
+      polyline = L.polyline(points.map(p => [p.lat, p.lon]), {
+        color: '#4a9eff', weight: 4, opacity: 0.85
+      }).addTo(map);
+
+      polyline.on('click', e => { if (mode === 'pan') onPolylineClick(e); });
+
+      points.forEach((pt, i) => {
+        const sel = selectedSet.has(i);
+        const marker = L.circleMarker([pt.lat, pt.lon], {
+          radius: sel ? 8 : 6, color: sel ? '#f9e2af' : '#4a9eff',
+          fillColor: sel ? '#f9e2af' : '#ffffff', fillOpacity: 1, weight: 2
+        }).addTo(map);
+
+        marker.on('mousedown', e => {
+          L.DomEvent.stopPropagation(e);
+          if (mode === 'pan') startDrag(e, i);
+        });
+        marker.on('click', e => {
+          L.DomEvent.stopPropagation(e);
+          if (mode === 'pan') { selectedSet.clear(); selectedSet.add(i); }
+          else { if (selectedSet.has(i)) selectedSet.delete(i); else selectedSet.add(i); }
+          render();
+        });
+
+        markers.push(marker);
+      });
+
+      const n = selectedSet.size;
+      btnDelete.style.display = n > 0 ? 'inline-block' : 'none';
+      btnDelete.textContent   = n > 1 ? t().deleteN(n) : t().delete;
+      btnUndo.disabled        = history.length === 0;
+    }
+
+    // ── Waypoint rendering ────────────────────────────────────────────────────
+    function renderWaypoints() {
+      waypointMarkers.forEach(m => map.removeLayer(m));
+      waypointMarkers = [];
+      if (!showWaypoints) return;
+
+      waypoints.forEach((wpt, i) => {
+        const hasPhoto = !!wpt.photoUrl;
+        const icon = L.divIcon({
+          className: '',
+          html: `<div style="
+            width:20px; height:20px; border-radius:50%;
+            background:${hasPhoto ? '#fab387' : '#a6e3a1'};
+            border:2px solid #1e1e2e;
+            box-shadow:0 1px 4px rgba(0,0,0,0.5);
+            display:flex; align-items:center; justify-content:center;
+            font-size:10px; line-height:1;
+          ">${hasPhoto ? '📷' : '●'}</div>`,
+          iconSize: [20, 20], iconAnchor: [10, 10], popupAnchor: [0, -13]
+        });
+
+        const m = L.marker([wpt.lat, wpt.lon], { icon, interactive: true }).addTo(map);
+
+        if (wpt.name) m.bindTooltip(wpt.name, { direction: 'top', offset: [0, -10], opacity: 0.95 });
+
+        m.on('mousedown', e => {
+          L.DomEvent.stopPropagation(e);
+          if (mode === 'pan') startWptDrag(e, i, m);
+        });
+
+        m.on('click', e => {
+          L.DomEvent.stopPropagation(e);
+          if (justDragged || mode !== 'pan') return;
+          const newName = window.prompt(t().wptRename, wpt.name);
+          if (newName === null) return;
+          wpt.name = newName.trim();
+          const nameEl = wpt.el.querySelector('name');
+          if (nameEl) nameEl.textContent = wpt.name;
+          renderWaypoints();
+        });
+
+        m.on('contextmenu', e => {
+          L.DomEvent.stopPropagation(e);
+          if (!window.confirm(t().wptDelete(wpt.name))) return;
+          wpt.el.parentNode.removeChild(wpt.el);
+          waypoints.splice(i, 1);
+          renderWaypoints();
+          updateStatus();
+        });
+
+        waypointMarkers.push(m);
+      });
+    }
+
+    function toggleWaypoints() {
+      showWaypoints = !showWaypoints;
+      btnWaypoints.classList.toggle('active', showWaypoints);
+      renderWaypoints();
+    }
+
+    // ── Map click → clear selection ───────────────────────────────────────────
+    map.on('click', () => {
+      if (justDragged) return;
+      selectedSet.clear();
+      render();
+    });
+
+    // ── Delete ────────────────────────────────────────────────────────────────
+    function deleteSelected() {
+      if (selectedSet.size === 0) return;
+      pushHistory();
+      Array.from(selectedSet).sort((a, b) => b - a).forEach(i => points.splice(i, 1));
+      selectedSet.clear();
+      render();
+      updateStatus();
+    }
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { selectedSet.clear(); render(); }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedSet.size > 0) {
+        e.preventDefault(); deleteSelected();
+      }
+    });
+
+    // ── Add point (click on polyline, pan mode) ───────────────────────────────
+    function onPolylineClick(e) {
+      L.DomEvent.stopPropagation(e);
+      const click = e.latlng;
+      let bestSeg = 0, bestDist = Infinity;
+      for (let i = 0; i < points.length - 1; i++) {
+        const d = distToSegment(click,
+          L.latLng(points[i].lat, points[i].lon),
+          L.latLng(points[i+1].lat, points[i+1].lon));
+        if (d < bestDist) { bestDist = d; bestSeg = i; }
+      }
+      pushHistory();
+      points.splice(bestSeg + 1, 0, { lat: click.lat, lon: click.lng, ele: null, time: null });
+      selectedSet.clear();
+      selectedSet.add(bestSeg + 1);
+      render();
+      updateStatus();
+    }
+
+    function distToSegment(p, a, b) {
+      const dx = b.lat - a.lat, dy = b.lng - a.lng;
+      const lenSq = dx*dx + dy*dy;
+      if (lenSq === 0) return p.distanceTo(a);
+      const t = Math.max(0, Math.min(1, ((p.lat - a.lat)*dx + (p.lng - a.lng)*dy) / lenSq));
+      return p.distanceTo(L.latLng(a.lat + t*dx, a.lng + t*dy));
+    }
+
+    // ── Waypoint drag ─────────────────────────────────────────────────────────
+    let draggingWptIdx    = null;
+    let draggingWptMarker = null;
+    let wptMoved          = false;
+
+    function startWptDrag(e, idx, marker) {
+      draggingWptIdx    = idx;
+      draggingWptMarker = marker;
+      wptMoved          = false;
+      map.dragging.disable();
+      map.on('mousemove', onWptDragMove);
+      map.on('mouseup',   onWptDragEnd);
+    }
+
+    function onWptDragMove(e) {
+      if (draggingWptIdx === null) return;
+      wptMoved = true;
+      const wpt = waypoints[draggingWptIdx];
+      wpt.lat = e.latlng.lat;
+      wpt.lon = e.latlng.lng;
+      wpt.el.setAttribute('lat', wpt.lat.toFixed(7));
+      wpt.el.setAttribute('lon', wpt.lon.toFixed(7));
+      draggingWptMarker.setLatLng(e.latlng);
+    }
+
+    function onWptDragEnd() {
+      if (wptMoved) { justDragged = true; setTimeout(() => { justDragged = false; }, 50); }
+      draggingWptIdx = null; draggingWptMarker = null; wptMoved = false;
+      map.dragging.enable();
+      map.off('mousemove', onWptDragMove);
+      map.off('mouseup',   onWptDragEnd);
+    }
+
+    // ── Track point drag (pan mode) ───────────────────────────────────────────
+    let draggingIdx = null;
+
+    function startDrag(e, idx) {
+      pushHistory();
+      draggingIdx = idx;
+      selectedSet.clear(); selectedSet.add(idx);
+      render();
+      map.dragging.disable();
+      map.on('mousemove', onDragMove);
+      map.on('mouseup',   onDragEnd);
+    }
+
+    function onDragMove(e) {
+      if (draggingIdx === null) return;
+      points[draggingIdx].lat = e.latlng.lat;
+      points[draggingIdx].lon = e.latlng.lng;
+      markers[draggingIdx].setLatLng(e.latlng);
+      polyline.setLatLngs(points.map(p => [p.lat, p.lon]));
+    }
+
+    function onDragEnd() {
+      justDragged = true;
+      setTimeout(() => { justDragged = false; }, 50);
+      draggingIdx = null;
+      map.dragging.enable();
+      map.off('mousemove', onDragMove);
+      map.off('mouseup',   onDragEnd);
+    }
+
+    // ── Rubber-band selection (select mode) ───────────────────────────────────
+    map.on('mousedown', e => {
+      if (mode !== 'select') return;
+      selStart = e.latlng;
+      map.on('mousemove', onSelMove);
+      map.on('mouseup',   onSelUp);
+    });
+
+    function onSelMove(e) {
+      if (!selStart) return;
+      const bounds = L.latLngBounds(selStart, e.latlng);
+      if (selRect) selRect.setBounds(bounds);
+      else selRect = L.rectangle(bounds, {
+        color: '#f9e2af', weight: 1.5, fillColor: '#f9e2af',
+        fillOpacity: 0.12, interactive: false
+      }).addTo(map);
+    }
+
+    function onSelUp(e) {
+      if (selStart && selRect) {
+        const bounds = L.latLngBounds(selStart, e.latlng);
+        if (!e.originalEvent.shiftKey) selectedSet.clear();
+        points.forEach((pt, i) => {
+          if (bounds.contains([pt.lat, pt.lon])) selectedSet.add(i);
+        });
+        justDragged = true;
+        setTimeout(() => { justDragged = false; }, 50);
+        render();
+      }
+      clearSelRect();
+      map.off('mousemove', onSelMove);
+      map.off('mouseup',   onSelUp);
+    }
+
+    function clearSelRect() {
+      if (selRect) { map.removeLayer(selRect); selRect = null; }
+      selStart = null;
+    }
+
+    // ── Mode switch ───────────────────────────────────────────────────────────
+    function setMode(m) {
+      mode = m;
+      const inSelect = mode === 'select';
+      btnPan.classList.toggle('active', !inSelect);
+      btnSelect.classList.toggle('active', inSelect);
+      mapEl.classList.toggle('select-cursor', inSelect);
+      elHint.textContent = inSelect ? t().hintSelect : t().hintPan;
+      if (inSelect) map.dragging.disable();
+      else { map.dragging.enable(); clearSelRect(); }
+    }
+
+    // ── Undo ──────────────────────────────────────────────────────────────────
+    function pushHistory() {
+      history.push(JSON.stringify({
+        points: JSON.parse(JSON.stringify(points)),
+        sel:    Array.from(selectedSet)
+      }));
+      if (history.length > 100) history.shift();
+    }
+
+    function undo() {
+      if (history.length === 0) return;
+      const prev  = JSON.parse(history.pop());
+      points      = prev.points;
+      selectedSet = new Set(prev.sel);
+      render();
+      updateStatus();
+    }
+
+    // ── Export (preserves full original GPX structure) ────────────────────────
+    function exportGPX() {
+      const doc = gpxDoc.cloneNode(true);
+      const ns  = gpxNs;
+
+      doc.querySelectorAll('trk').forEach((trk, ti) => {
+        trk.querySelectorAll('trkseg').forEach((seg, si) => {
+          Array.from(seg.querySelectorAll('trkpt')).forEach(n => seg.removeChild(n));
+          if (ti === 0 && si === 0) {
+            points.forEach(pt => {
+              const el = ns ? doc.createElementNS(ns, 'trkpt') : doc.createElement('trkpt');
+              el.setAttribute('lat', pt.lat.toFixed(7));
+              el.setAttribute('lon', pt.lon.toFixed(7));
+              if (pt.ele !== null) {
+                const e = ns ? doc.createElementNS(ns, 'ele') : doc.createElement('ele');
+                e.textContent = pt.ele; el.appendChild(e);
+              }
+              if (pt.time !== null) {
+                const e = ns ? doc.createElementNS(ns, 'time') : doc.createElement('time');
+                e.textContent = pt.time; el.appendChild(e);
+              }
+              seg.appendChild(el);
+            });
+          }
+        });
+      });
+
+      const xml  = new XMLSerializer().serializeToString(doc);
+      const blob = new Blob([xml], { type: 'application/gpx+xml' });
+      const a    = document.createElement('a');
+      a.href     = URL.createObjectURL(blob);
+      a.download = gpxMeta.name.replace(/[^a-z0-9_\-]/gi, '_') + '_edited.gpx';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    }
+
+    function escHtml(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    // ── Status ────────────────────────────────────────────────────────────────
+    function updateStatus() {
+      if (!gpxDoc) { elStatus.textContent = t().noFile; return; }
+      elStatus.textContent = t().status(gpxMeta.name, points.length, waypoints.length);
+    }
+  </script>
+</body>
+</html>
